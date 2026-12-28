@@ -1,5 +1,9 @@
 import './style.css';
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { FlightPath, newState } from './flight/path';
 import { FLIGHT_SECONDS } from './config';
 import { buildSkytree } from './world/skytree';
@@ -19,10 +23,21 @@ const canvas = $<HTMLCanvasElement>('#c');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 const scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0xbcdcf6, 400, 4800);
 const camera = new THREE.PerspectiveCamera(65, 1, 0.3, 9000);
 scene.add(camera);
+
+// --- Post-processing (HDR Render + UnrealBloom + ToneMapping Output) ---
+const composer = new EffectComposer(renderer);
+const renderPass = new RenderPass(scene, camera);
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.25, 0.55, 0.9);
+const outputPass = new OutputPass();
+composer.addPass(renderPass);
+composer.addPass(bloomPass);
+composer.addPass(outputPass);
 
 // --- World ---
 const path = new FlightPath();
@@ -34,13 +49,25 @@ const river = buildRiver(); scene.add(river.group);
 const city = buildCity(path); scene.add(city.group);
 const clouds = buildClouds(path); scene.add(clouds.mesh);
 const hemi = new THREE.HemisphereLight(0xffffff, 0x888888, 1); scene.add(hemi);
-const sun = new THREE.DirectionalLight(0xffffff, 3); scene.add(sun);
+const sun = new THREE.DirectionalLight(0xffffff, 3);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.near = 20;
+sun.shadow.camera.far = 900;
+const sd = 220;
+sun.shadow.camera.left = -sd;
+sun.shadow.camera.right = sd;
+sun.shadow.camera.top = sd;
+sun.shadow.camera.bottom = -sd;
+sun.shadow.bias = -0.0005;
+scene.add(sun, sun.target);
 
 const tod = new TimeOfDay({
   scene, renderer, skyObj: skyHolder, skyMat: sky.mat, sunSprite: sky.sun, sun, hemi,
   cityMat: city.buildingMat, lampMat: city.lampMat,
   towerMats: [skytree.mats.white, skytree.mats.glass, tower.mats.red, tower.mats.wht, tower.mats.glass],
   cloudMat: clouds.mat, riverMat: river.mat, groundMat: ground.mat,
+  bloomPass,
 });
 
 // --- Wingsuit / effects ---
@@ -59,6 +86,8 @@ let flightRec: FR = 'idle', tailT = 0;
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h, false);
+  composer.setSize(w, h);
+  bloomPass.setSize(w, h);
   camera.aspect = w / h; camera.updateProjectionMatrix();
 }
 window.addEventListener('resize', resize); resize();
@@ -171,16 +200,17 @@ function frame() {
   suit.root.position.copy(st.pos);
   suit.root.lookAt(st.pos.clone().add(st.fwd));
   suit.root.rotateZ(st.roll);
-  // 翼のはためき（微小）
-  const flutter = Math.sin(time * 24) * 0.012 * Math.min(1, st.speed / 60);
+  // 翼のはためき（全体ロール＋細分化翼膜の頂点フラッター）
+  const flutter = Math.sin(time * 24) * 0.01 * Math.min(1, st.speed / 60);
   suit.root.rotateZ(flutter);
+  suit.update(time, st.speed * mult);
   suit.head.visible = !rig.hideHead;
 
   rig.update(st, dt, time, mult);
   tod.update(dt);
-  tod.follow(camera, time);
+  tod.follow(camera, time, st.pos);
   lines.update(st.pos, st.fwd, st.speed * mult, playing || true);
-  renderer.render(scene, camera);
+  composer.render();
 
   if (!hud.classList.contains('hidden')) {
     seek.value = String(Math.round(p * 1000));

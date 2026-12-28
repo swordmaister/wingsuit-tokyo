@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { canvasTex } from './helpers';
+import { createGroundPBRMaps } from './textures';
 
 export function buildSky() {
   const mat = new THREE.ShaderMaterial({
@@ -32,16 +33,17 @@ export function buildSky() {
 }
 
 export function buildGround() {
-  const tex = canvasTex(512, 512, (c) => {
-    c.fillStyle = '#7d8590'; c.fillRect(0, 0, 512, 512);
-    for (let i = 0; i < 40; i++) { c.fillStyle = `rgba(${90 + Math.random() * 40},${110 + Math.random() * 40},${90},.25)`; c.fillRect(Math.random() * 512, Math.random() * 512, 40 + Math.random() * 80, 30 + Math.random() * 60); }
-    c.fillStyle = '#4a4f57';
-    for (const p of [0, 256]) { c.fillRect(p - 6, 0, 12, 512); c.fillRect(0, p - 6, 512, 12); }
-    c.fillStyle = '#d8d8c8'; for (let i = 0; i < 512; i += 32) { c.fillRect(250, i, 12, 14); c.fillRect(i, 250, 14, 12); }
+  const pbr = createGroundPBRMaps(70);
+  const mat = new THREE.MeshStandardMaterial({
+    map: pbr.map,
+    normalMap: pbr.normalMap,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    roughnessMap: pbr.roughnessMap,
+    roughness: 1.0,
+    metalness: 0.05,
   });
-  tex.repeat.set(70, 70);
-  const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 });
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000), mat);
   mesh.rotation.x = -Math.PI / 2; mesh.position.set(0, 0, 900);
+  mesh.receiveShadow = true;
   return { mesh, mat };
 }

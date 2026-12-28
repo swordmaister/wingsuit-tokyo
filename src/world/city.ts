@@ -1,44 +1,53 @@
 import * as THREE from 'three';
 import { mulberry32, riverZ, RIVER_HALF_WIDTH, TOWER_POS, BRIDGE_X } from '../config';
-import { canvasTex } from './helpers';
+import { createBuildingPBRMaps } from './textures';
 import { FlightPath } from '../flight/path';
 
 export function buildCity(path: FlightPath) {
   const g = new THREE.Group();
   const rnd = mulberry32(20240);
 
-  // --- 窓テクスチャ（昼用 map / 夜用 emissiveMap）: 4x4セル/タイル ---
-  const cell = 64, tiles = 4, S = cell * tiles;
-  const seeds = mulberry32(7); const lit: boolean[] = []; const tone: number[] = [];
-  for (let i = 0; i < tiles * tiles; i++) { lit.push(seeds() < 0.5); tone.push(seeds()); }
-  const mapTex = canvasTex(S, S, (c) => {
-    c.fillStyle = '#d3d6dc'; c.fillRect(0, 0, S, S);
-    for (let y = 0; y < tiles; y++) for (let x = 0; x < tiles; x++) {
-      const gr = c.createLinearGradient(0, y * cell, 0, (y + 1) * cell);
-      gr.addColorStop(0, '#5f86ad'); gr.addColorStop(1, '#2f4f73');
-      c.fillStyle = gr; c.fillRect(x * cell + 10, y * cell + 10, cell - 20, cell - 20);
-    }
-  });
-  const emTex = canvasTex(S, S, (c) => {
-    c.fillStyle = '#000'; c.fillRect(0, 0, S, S);
-    for (let y = 0; y < tiles; y++) for (let x = 0; x < tiles; x++) {
-      const i = y * tiles + x; if (!lit[i]) continue;
-      c.fillStyle = tone[i] < 0.6 ? '#ffd27a' : tone[i] < 0.85 ? '#fff0c8' : '#a8d4ff';
-      c.fillRect(x * cell + 10, y * cell + 10, cell - 20, cell - 20);
-    }
-  });
+  // --- PBR 窓テクスチャセット（Color / Emissive / Normal / Roughness / Metalness） ---
+  const seeds = mulberry32(7);
+  const pbr = createBuildingPBRMaps(seeds);
+
   const mat = new THREE.MeshStandardMaterial({
-    map: mapTex, emissiveMap: emTex, emissive: new THREE.Color(0xffffff), emissiveIntensity: 0, roughness: 0.55, metalness: 0.15,
+    map: pbr.map,
+    emissiveMap: pbr.emissiveMap,
+    normalMap: pbr.normalMap,
+    normalScale: new THREE.Vector2(1.2, 1.2),
+    roughnessMap: pbr.roughnessMap,
+    metalnessMap: pbr.metalnessMap,
+    emissive: new THREE.Color(0xffffff),
+    emissiveIntensity: 0,
+    roughness: 1.0,
+    metalness: 0.85,
   });
+
   mat.onBeforeCompile = (sh) => {
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec4 aSize;')
       .replace('#include <uv_vertex>', `#include <uv_vertex>
       { vec3 sp = position * aSize.xyz; vec2 t;
         if (abs(normal.y) > 0.5) t = vec2(0.012);
-        else if (abs(normal.x) > 0.5) t = vec2(sp.z + aSize.w*16.0, sp.y + 8.0) / 16.0;
-        else t = vec2(sp.x + aSize.w*16.0, sp.y + 8.0) / 16.0;
-        vMapUv = t; vEmissiveMapUv = t; }`);
+        else if (abs(normal.x) > 0.5) t = vec2(sp.z + aSize.w*32.0, sp.y + 8.0) / 32.0;
+        else t = vec2(sp.x + aSize.w*32.0, sp.y + 8.0) / 32.0;
+        #ifdef USE_MAP
+          vMapUv = t;
+        #endif
+        #ifdef USE_EMISSIVEMAP
+          vEmissiveMapUv = t;
+        #endif
+        #ifdef USE_NORMALMAP
+          vNormalMapUv = t;
+        #endif
+        #ifdef USE_ROUGHNESSMAP
+          vRoughnessMapUv = t;
+        #endif
+        #ifdef USE_METALNESSMAP
+          vMetalnessMapUv = t;
+        #endif
+      }`);
   };
 
   // --- ビル配置（パス周辺は谷として空ける） ---
@@ -69,34 +78,88 @@ export function buildCity(path: FlightPath) {
     const w = 20 + rnd() * 24, d = 20 + rnd() * 24, h = 20 + rnd() * (z > 450 && z < 1300 ? 160 : 50);
     tryAdd(sgn * (ax + rnd() * 10), z + rnd() * 10, w, d, h);
   }
+
   const geo = new THREE.BoxGeometry(1, 1, 1);
   const mesh = new THREE.InstancedMesh(geo, mat, list.length);
   const aSize = new Float32Array(list.length * 4);
   const m = new THREE.Matrix4(), col = new THREE.Color();
+
+  // 屋上ペントハウス・機械室・航空障害灯用データ
+  const roofBoxes: [number, number, number, number, number, number][] = [];
+  const beacons: [number, number, number][] = [];
+
   list.forEach((b, i) => {
     m.compose(new THREE.Vector3(b.x, b.h / 2, b.z), new THREE.Quaternion(), new THREE.Vector3(b.w, b.h, b.d));
     mesh.setMatrixAt(i, m);
     aSize.set([b.w, b.h, b.d, rnd()], i * 4);
-    col.setHSL(0.55 + rnd() * 0.12, 0.08 + rnd() * 0.18, 0.62 + rnd() * 0.3);
+    col.setHSL(0.56 + rnd() * 0.1, 0.06 + rnd() * 0.16, 0.64 + rnd() * 0.28);
     mesh.setColorAt(i, col);
+
+    // 屋上ディテール（シルエット格上げ）
+    if (b.h > 35) {
+      const rw = b.w * (0.35 + rnd() * 0.35);
+      const rd = b.d * (0.35 + rnd() * 0.35);
+      const rh = 2.5 + rnd() * 5.5;
+      roofBoxes.push([b.x + (rnd() - 0.5) * (b.w - rw) * 0.4, b.h + rh / 2, b.z + (rnd() - 0.5) * (b.d - rd) * 0.4, rw, rh, rd]);
+      // 110m以上の高層ビルに赤い航空障害灯
+      if (b.h > 110) {
+        beacons.push([b.x + b.w * 0.35, b.h + 1.5, b.z + b.d * 0.35]);
+        beacons.push([b.x - b.w * 0.35, b.h + 1.5, b.z - b.d * 0.35]);
+      }
+    }
   });
   geo.setAttribute('aSize', new THREE.InstancedBufferAttribute(aSize, 4));
   mesh.frustumCulled = false;
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
   g.add(mesh);
+
+  // 屋上構造物（ペントハウス・室外機）
+  if (roofBoxes.length > 0) {
+    const roofMat = new THREE.MeshStandardMaterial({ color: 0x7e8794, roughness: 0.78, metalness: 0.25 });
+    const roofs = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), roofMat, roofBoxes.length);
+    const q = new THREE.Quaternion();
+    roofBoxes.forEach((r, i) => {
+      m.compose(new THREE.Vector3(r[0], r[1], r[2]), q, new THREE.Vector3(r[3], r[4], r[5]));
+      roofs.setMatrixAt(i, m);
+    });
+    roofs.frustumCulled = false;
+    roofs.castShadow = true;
+    roofs.receiveShadow = true;
+    g.add(roofs);
+  }
+
+  // 高層ビルの赤い航空障害灯
+  if (beacons.length > 0) {
+    const beaconMat = new THREE.MeshStandardMaterial({
+      color: 0xff2222,
+      emissive: 0xff1e1e,
+      emissiveIntensity: 3.5,
+      roughness: 0.2,
+    });
+    const beaconMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.75, 10, 8), beaconMat, beacons.length);
+    beacons.forEach((p, i) => {
+      m.makeTranslation(p[0], p[1], p[2]);
+      beaconMesh.setMatrixAt(i, m);
+    });
+    beaconMesh.frustumCulled = false;
+    g.add(beaconMesh);
+  }
 
   // --- 街灯（川岸＋橋） ---
   const lampPos: [number, number, number][] = [];
   for (let x = -480; x <= 480; x += 30) for (const s of [-1, 1]) lampPos.push([x, 0, riverZ(x) + s * (RIVER_HALF_WIDTH + 4)]);
   for (const bx of BRIDGE_X) { const c = riverZ(bx); for (let dz = -70; dz <= 70; dz += 10) for (const s of [-1, 1]) lampPos.push([bx + s * 9.5, 15.2, c + dz]); }
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0x555a63, roughness: 0.6 });
-  const headMat = new THREE.MeshStandardMaterial({ color: 0xfff2cf, emissive: 0xffc870, emissiveIntensity: 0 });
-  const poles = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.2, 0.25, 8, 5), poleMat, lampPos.length);
-  const heads = new THREE.InstancedMesh(new THREE.SphereGeometry(0.9, 8, 6), headMat, lampPos.length);
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0x555a63, roughness: 0.5, metalness: 0.6 });
+  const headMat = new THREE.MeshStandardMaterial({ color: 0xfff2cf, emissive: 0xffc870, emissiveIntensity: 0, roughness: 0.2 });
+  const poles = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.2, 0.25, 8, 8), poleMat, lampPos.length);
+  const heads = new THREE.InstancedMesh(new THREE.SphereGeometry(0.9, 12, 8), headMat, lampPos.length);
   lampPos.forEach((p, i) => {
     m.makeTranslation(p[0], p[1] + 4, p[2]); poles.setMatrixAt(i, m);
     m.makeTranslation(p[0], p[1] + 8.3, p[2]); heads.setMatrixAt(i, m);
   });
   poles.frustumCulled = heads.frustumCulled = false;
   g.add(poles, heads);
+
   return { group: g, buildingMat: mat, lampMat: headMat, count: list.length };
 }
